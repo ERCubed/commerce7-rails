@@ -230,6 +230,88 @@ RSpec.describe Commerce7::Client do
     end
   end
 
+  describe "app secret key rotation" do
+    let(:url) { "https://api.commerce7.com/v1/order" }
+    let(:ok) { { status: 200, body: { "orders" => [] }.to_json, headers: json_headers } }
+
+    def stub_key(key, *responses)
+      stub_request(:get, url).with(basic_auth: [ "c7-app-id", key ], query: hash_including({})).to_return(*responses)
+    end
+
+    before { Commerce7.configuration.next_app_secret_key = -> { "c7-next-secret" } }
+
+    it "uses only the current key while Commerce7 accepts it" do
+      stub_key("c7-app-secret", ok)
+      next_key = stub_key("c7-next-secret", ok)
+
+      client.get("order")
+
+      expect(next_key).not_to have_been_requested
+      expect(AuditEvent.count).to eq(0)
+    end
+
+    it "falls back to the next key on a 401, then keeps using it for later pages" do
+      full_page = { status: 200, body: { "orders" => Array.new(described_class::PAGE_SIZE) { |i| { "id" => i } } }.to_json, headers: json_headers }
+      current_key = stub_key("c7-app-secret", { status: 401 })
+      next_key = stub_key("c7-next-secret", full_page, ok)
+
+      expect(client.each_order.count).to eq(described_class::PAGE_SIZE)
+      expect(current_key).to have_been_requested.once
+      expect(next_key).to have_been_requested.twice
+    end
+
+    it "audits the fallback without recording either key" do
+      stub_key("c7-app-secret", { status: 401 })
+      stub_key("c7-next-secret", ok)
+
+      2.times { client.get("order") }
+
+      expect(AuditEvent.count).to eq(1)
+      expect(AuditEvent.last).to have_attributes(event_type: "commerce7_app_key_fallback", success: true, commerce7_tenant_id: "winery-1")
+      expect(AuditEvent.last.attributes.to_s).not_to match(/c7-app-secret|c7-next-secret/)
+    end
+
+    it "switches back if Commerce7 returns to the original key mid-run" do
+      stub_key("c7-app-secret", { status: 401 }, ok)
+      stub_key("c7-next-secret", ok, { status: 401 })
+
+      expect { 2.times { client.get("order") } }.not_to raise_error
+    end
+
+    it "raises AuthenticationError when both keys are rejected" do
+      stub_key("c7-app-secret", { status: 401 })
+      stub_key("c7-next-secret", { status: 401 })
+
+      expect { client.get("order") }.to raise_error(Commerce7::Client::AuthenticationError)
+      expect(AuditEvent.count).to eq(0)
+    end
+
+    it "retries a rate limit hit by the fallback request" do
+      stub_key("c7-app-secret", { status: 401 })
+      stub_key("c7-next-secret", { status: 429 }, ok)
+
+      expect(client.get("order")).to eq("orders" => [])
+    end
+
+    it "doesn't try the next key for errors other than a 401" do
+      stub_key("c7-app-secret", { status: 500 })
+      next_key = stub_key("c7-next-secret", ok)
+
+      expect { client.get("order") }.to raise_error(Commerce7::Client::ApiError)
+      expect(next_key).not_to have_been_requested
+    end
+
+    [ nil, "", "c7-app-secret" ].each do |value|
+      it "makes no second request when the next key is #{value.inspect}" do
+        Commerce7.configuration.next_app_secret_key = -> { value }
+        current_key = stub_key("c7-app-secret", { status: 401 })
+
+        expect { client.get("order") }.to raise_error(Commerce7::Client::AuthenticationError)
+        expect(current_key).to have_been_requested.once
+      end
+    end
+  end
+
   describe "rate limiting" do
     it "retries using the Retry-After header and then succeeds" do
       stub_request(:get, "https://api.commerce7.com/v1/customer")

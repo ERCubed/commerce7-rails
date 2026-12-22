@@ -14,6 +14,16 @@ Commerce7.configure do |c|
     ]
   }
 
+  # Only set while rotating credentials (see the README's "Rotating
+  # credentials"). Both are ignored while blank.
+  c.next_app_secret_key = -> { Rails.application.credentials.dig(:commerce7, :next_app_secret_key) }
+  c.next_webhook_credentials = -> {
+    [
+      Rails.application.credentials.dig(:commerce7, :next_webhook_username),
+      Rails.application.credentials.dig(:commerce7, :next_webhook_password)
+    ]
+  }
+
   # Point this at your app's own audit-log write path so Commerce7-driven
   # events (server auth, activation/deactivation, staff extension auth,
   # webhook-driven mutations, the post-uninstall purge) land in the same

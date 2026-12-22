@@ -36,10 +36,14 @@ module Commerce7
     ID_FORMAT = /\A[A-Za-z0-9_-]+\z/
 
     def initialize(tenant, base_url: BASE_URL, sleeper: ->(seconds) { sleep(seconds) })
-      @app_id, @app_secret_key = Commerce7.configuration.app_credentials.call
-      if @app_id.blank? || @app_secret_key.blank?
+      @app_id, app_secret_key = Commerce7.configuration.app_credentials.call
+      if @app_id.blank? || app_secret_key.blank?
         raise ArgumentError, "Commerce7.configuration.app_credentials returned a blank app_id/app_secret_key"
       end
+
+      # The key in use comes first. The second, if any, is the other side of
+      # a rotation in progress (see #get_with_key_fallback).
+      @app_secret_keys = [ app_secret_key, Commerce7.configuration.next_app_secret_key.call.presence ].compact.uniq
 
       @tenant = tenant
       @base_url = base_url
@@ -132,8 +136,7 @@ module Commerce7
         raise InvalidRequestError, "Commerce7 resource #{resource.inspect} is not in Commerce7.configuration.allowed_resources (#{Commerce7.configuration.allowed_resources.join(', ')})"
       end
 
-      response = with_rate_limit_retry { connection.get(path, params) }
-      handle_response(response)
+      handle_response(get_with_key_fallback(path, params))
     end
 
     private
@@ -160,6 +163,40 @@ module Commerce7
 
     def response_key_for(path)
       path.split("/").last.tr("-", "_").pluralize.camelize(:lower)
+    end
+
+    # During a key rotation, a 401 may only mean Commerce7 has switched keys,
+    # so try the other one. Repeating the request is safe because it's always
+    # a GET. The key that works is kept for the rest of this client's life, so
+    # a paginated sync pays for the extra request once. If both are rejected,
+    # the first 401 stands.
+    def get_with_key_fallback(path, params)
+      key, other_key = @app_secret_keys
+      response = get_with_key(key, path, params)
+      return response unless response.status == 401 && other_key
+
+      retried = get_with_key(other_key, path, params)
+      return response if retried.status == 401
+
+      if retried.success?
+        @app_secret_keys = [ other_key, key ]
+        audit_key_fallback(path)
+      end
+      retried
+    end
+
+    def get_with_key(key, path, params)
+      with_rate_limit_retry { connection_for(key).get(path, params) }
+    end
+
+    # Says that the fallback happened, never which value was sent.
+    def audit_key_fallback(path)
+      Commerce7.audit!(
+        event_type: "commerce7_app_key_fallback",
+        success: true,
+        commerce7_tenant_id: tenant.commerce7_tenant_id,
+        metadata: { resource: path.split("/").first }
+      )
     end
 
     def with_rate_limit_retry
@@ -192,9 +229,10 @@ module Commerce7
       end
     end
 
-    def connection
-      @connection ||= Faraday.new(url: base_url) do |f|
-        f.request :authorization, :basic, @app_id, @app_secret_key
+    def connection_for(key)
+      @connections ||= {}
+      @connections[key] ||= Faraday.new(url: base_url) do |f|
+        f.request :authorization, :basic, @app_id, key
         f.headers["tenant"] = tenant.commerce7_tenant_id
         f.response :json
         f.adapter Faraday.default_adapter

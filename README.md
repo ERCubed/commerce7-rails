@@ -69,6 +69,16 @@ Commerce7.configure do |c|
     ]
   }
 
+  # Only set while rotating credentials (see the README's "Rotating
+  # credentials"). Both are ignored while blank.
+  c.next_app_secret_key = -> { Rails.application.credentials.dig(:commerce7, :next_app_secret_key) }
+  c.next_webhook_credentials = -> {
+    [
+      Rails.application.credentials.dig(:commerce7, :next_webhook_username),
+      Rails.application.credentials.dig(:commerce7, :next_webhook_password)
+    ]
+  }
+
   # ->(event_type:, success:, **kwargs) { ... } — point this at your own
   # audit-log write path so Commerce7-driven events land in the same trail
   # as the rest of your app's.
@@ -105,6 +115,24 @@ end
 ```
 
 A resource is the first segment of an API path (`order` in `order/123`), so sub-paths of a listed resource are allowed. Keep the list matching the scopes registered for your app in Commerce7's Developer Center: Commerce7 enforces those scopes too, and this list is the app's own declaration of them, in code. Left unset (`nil`), every resource is allowed. The install generator starts new apps at `[]`, so each resource is added deliberately. Entries are checked when set, so a typo fails at boot.
+
+### Rotating credentials
+
+Commerce7 asks for rotation at least every 90 days, and documents only one active App Secret Key per app. To avoid failed calls between changing a credential there and deploying it here, deploy the new one first, as the "next" credential.
+
+**App Secret Key**
+
+1. Generate a key of at least 64 characters (`openssl rand -hex 32`) and add it to credentials as `next_app_secret_key`. Deploy, and wait for the deploy to finish.
+2. Set the same key in the Developer Center. Once Commerce7 rejects the old key with a 401, `Commerce7::Client` retries with the next one and records a `commerce7_app_key_fallback` audit event.
+3. Confirm that a sync succeeds and that the event was recorded. Then move the new key to `app_secret_key`, delete `next_app_secret_key`, and deploy.
+
+**Webhook Basic Auth**
+
+1. Add the new pair as `next_webhook_username` and `next_webhook_password`. Deploy. Both pairs are now accepted.
+2. Update the Developer Center everywhere the pair is used: the Install URL, the Uninstall URL and every Web Hook.
+3. While a next pair is set, each authenticated request records a `commerce7_server_auth` audit event with its path and `credential: "current"` or `"next"`. Once webhooks arrive as `"next"` and nothing arrives as `"current"`, move the new pair to `webhook_username`/`webhook_password`, delete the next pair, and deploy. Installs and uninstalls are rare, so check those two URLs in the Developer Center rather than waiting for an event.
+
+Finish the last step promptly: the old webhook pair is accepted until you do. If a credential has leaked, don't overlap at all; replace it outright.
 
 ## Routes
 

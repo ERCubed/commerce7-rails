@@ -36,7 +36,8 @@ module Commerce7
     # authenticate_with_http_basic directly and handling the 401 ourselves
     # gives an unambiguous boolean instead.
     def authenticate_commerce7!
-      return if authenticate_with_http_basic { |username, password| valid_commerce7_credentials?(username, password) }
+      credential = authenticate_with_http_basic { |username, password| matching_commerce7_credential(username, password) }
+      return audit_rotation_auth(credential) if credential
 
       Commerce7.audit!(
         event_type: "commerce7_server_auth",
@@ -48,8 +49,32 @@ module Commerce7
       request_http_basic_authentication
     end
 
-    def valid_commerce7_credentials?(username, password)
-      expected_username, expected_password = Commerce7.configuration.webhook_credentials.call
+    # "current", "next" (the second pair during a rotation), or nil.
+    def matching_commerce7_credential(username, password)
+      if credentials_match?(Commerce7.configuration.webhook_credentials.call, username, password)
+        "current"
+      elsif credentials_match?(Commerce7.configuration.next_webhook_credentials.call, username, password)
+        "next"
+      end
+    end
+
+    # Only while a second pair is configured: records which pair Commerce7
+    # sent and to which path, so it's clear when the old one is out of use.
+    def audit_rotation_auth(credential)
+      next_username, next_password = Commerce7.configuration.next_webhook_credentials.call
+      return unless next_username.present? && next_password.present?
+
+      Commerce7.audit!(
+        event_type: "commerce7_server_auth",
+        success: true,
+        commerce7_tenant_id: params[:tenantId],
+        origin_ip: request.remote_ip,
+        metadata: { path: request.path, credential: credential }
+      )
+    end
+
+    def credentials_match?(expected, username, password)
+      expected_username, expected_password = expected
 
       expected_username.present? && expected_password.present? &&
         ActiveSupport::SecurityUtils.secure_compare(username, expected_username) &&

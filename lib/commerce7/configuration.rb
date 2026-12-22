@@ -16,9 +16,20 @@ module Commerce7
     # Install/Uninstall URLs and the app-level Web Hook.
     attr_accessor :webhook_credentials
 
+    # -> { [username, password] } — optional second pair, accepted alongside
+    # webhook_credentials while a rotation is in progress. Ignored while
+    # either value is blank. See the README's "Rotating credentials".
+    attr_accessor :next_webhook_credentials
+
     # -> { [app_id, app_secret_key] } — the single app-wide Commerce7 API
     # credential pair (not per-tenant) used by Commerce7::Client.
     attr_accessor :app_credentials
+
+    # -> { next_app_secret_key } — optional second App Secret Key.
+    # Commerce7::Client tries it when Commerce7 answers 401 to the current
+    # one, so a new key can be deployed before Commerce7 switches to it.
+    # Ignored while blank. See the README's "Rotating credentials".
+    attr_accessor :next_app_secret_key
 
     # ->(event_type:, success:, **kwargs) { ... } — called for every
     # security-relevant event this gem's controllers/jobs produce (auth
@@ -56,6 +67,8 @@ module Commerce7
       @tenant_class_name = "Tenant"
       @webhook_credentials = -> { raise_unconfigured!(:webhook_credentials) }
       @app_credentials = -> { raise_unconfigured!(:app_credentials) }
+      @next_webhook_credentials = -> { [ nil, nil ] }
+      @next_app_secret_key = -> { }
       @audit = ->(**) { }
     end
 
