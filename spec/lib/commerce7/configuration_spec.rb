@@ -16,6 +16,11 @@ RSpec.describe Commerce7::Configuration do
     expect { configuration.app_credentials.call }.to raise_error(Commerce7::Error, /app_credentials/)
   end
 
+  it "defaults the rotation credentials to blank" do
+    expect(configuration.next_app_secret_key.call).to be_nil
+    expect(configuration.next_webhook_credentials.call).to eq([ nil, nil ])
+  end
+
   it "defaults audit to a no-op" do
     expect { configuration.audit.call(event_type: "x", success: true) }.not_to raise_error
   end

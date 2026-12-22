@@ -77,4 +77,47 @@ RSpec.describe "Commerce7 activations", type: :request do
 
     expect(response).to have_http_status(:unauthorized)
   end
+
+  describe "webhook credential rotation" do
+    def activate_with(username, password)
+      post commerce7_activate_path, params: { tenantId: "winery-1" },
+        headers: { "HTTP_AUTHORIZATION" => ActionController::HttpAuthentication::Basic.encode_credentials(username, password) }
+    end
+
+    def auth_events = AuditEvent.where(event_type: "commerce7_server_auth")
+
+    it "accepts both pairs and audits which one was sent" do
+      Commerce7.configuration.next_webhook_credentials = -> { [ "next-user", "next-pass" ] }
+
+      activate_with("c7-webhook-user", "c7-webhook-pass")
+      expect(response).to have_http_status(:ok)
+      activate_with("next-user", "next-pass")
+      expect(response).to have_http_status(:ok)
+
+      expect(auth_events.order(:id).map { |event| event.metadata["credential"] }).to eq(%w[current next])
+      expect(auth_events.pluck(:success)).to all(be true)
+    end
+
+    it "rejects a username from one pair with the password from the other" do
+      Commerce7.configuration.next_webhook_credentials = -> { [ "next-user", "next-pass" ] }
+
+      activate_with("next-user", "c7-webhook-pass")
+      expect(response).to have_http_status(:unauthorized)
+      activate_with("c7-webhook-user", "next-pass")
+      expect(response).to have_http_status(:unauthorized)
+    end
+
+    [ [ nil, nil ], [ "", "" ], [ "next-user", nil ], [ nil, "next-pass" ], nil ].each do |pair|
+      it "ignores an incomplete next pair (#{pair.inspect})" do
+        Commerce7.configuration.next_webhook_credentials = -> { pair }
+
+        activate_with(*Array(pair).values_at(0, 1).map(&:to_s))
+        expect(response).to have_http_status(:unauthorized)
+
+        activate_with("c7-webhook-user", "c7-webhook-pass")
+        expect(response).to have_http_status(:ok)
+        expect(auth_events.where(success: true)).to be_empty
+      end
+    end
+  end
 end
